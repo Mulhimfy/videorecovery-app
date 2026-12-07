@@ -179,7 +179,7 @@ back
 mark bin
 tap "=Trash"; shot 14_bin 4
 tap "=Tools" 3
-tap "Memory card"; shot 15_card 3
+tap "Memory card. " 3 || tap "=Memory card"; shot 15_card 3
 back
 mark saved
 tap "=Saved"; shot 16_saved 4
