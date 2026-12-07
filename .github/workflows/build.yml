@@ -16,6 +16,9 @@ on:
       previews:
         description: "Store renders: languages (comma list, empty = none)"
         default: en
+      store:
+        description: "Store art (framed screenshots + feature graphic): languages (comma list, empty = none)"
+        default: ""
       gpu:
         description: Emulator GPU mode (swiftshader_indirect, guest, swangle_indirect)
         default: swiftshader_indirect
@@ -136,8 +139,8 @@ jobs:
           cp build/app/test-results/testDebugUnitTest/*.xml ../out/unit_reports/ 2>/dev/null || true
           grep -h -oE 'testsuite name="[^"]+" tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' ../out/unit_reports/*.xml || true
           sudo rm -rf "$IMG" "$FIX" "$REP"
-      - name: Store renders
-        if: inputs.previews != ''
+      - name: Script fonts for renders
+        if: inputs.previews != '' || inputs.store != ''
         working-directory: app
         run: |
           mkdir -p test_preview/fonts
@@ -146,10 +149,23 @@ jobs:
           curl -sSfL -o test_preview/fonts/NotoSansJP.ttf "$G/notosansjp/NotoSansJP%5Bwght%5D.ttf" || true
           curl -sSfL -o test_preview/fonts/NotoSansKR.ttf "$G/notosanskr/NotoSansKR%5Bwght%5D.ttf" || true
           ls -la test_preview/fonts
+      - name: Store renders
+        if: inputs.previews != ''
+        working-directory: app
+        run: |
           if PREVIEW_LANG="${{ inputs.previews }}" PREVIEW_OUT=../out/previews flutter test --no-pub test_preview/preview_test.dart > ../out/previews.txt 2>&1; then
             echo "previews: done"; ls ../out/previews/* | head -5
           else
             echo "previews: FAILED"; grep -E "Exception|Error|══" -A4 ../out/previews.txt | head -40
+          fi
+      - name: Store art
+        if: inputs.store != ''
+        working-directory: app
+        run: |
+          if STORE_LANG="${{ inputs.store }}" STORE_OUT=../out/store flutter test --no-pub test_preview/store_test.dart > ../out/store.txt 2>&1; then
+            echo "store art: done"; find ../out/store -name '*.png' | wc -l
+          else
+            echo "store art: FAILED"; grep -E "Exception|Error|══" -A4 ../out/store.txt | head -40
           fi
       - name: Permissions in the APK
         if: hashFiles('out/VideoRecovery.apk') != ''
