@@ -144,7 +144,7 @@ shot 01_onboarding 8
 tap "Allow access"; shot 02_alerts 3
 tap "Not now" 2 || say "alerts step not shown (notifications already allowed)"; shot 03_home 3
 mark scan
-tap "Scan"; shot 04_scanning 2
+tap "=Scan" 3 || tap "Scan"; shot 04_scanning 2
 sleep 20
 shot 05_results 2
 grep -h "VideoRecovery.*scan:" "$OUT/logcat_live.txt" | tail -1 | tee -a "$LOG"
@@ -158,6 +158,7 @@ cat "$OUT/recovered_files.txt" | tee -a "$LOG"
 tap "Done" 3; sleep 2
 back
 mark fix
+tap "=Tools"; shot 06b_tools 2
 tap "Fix a video"; shot 07_fix_pick 3
 tap "VID_20261205_200000" 3; sleep 6; shot 08_fix_look 1
 tap "Fix it" 3; sleep 4; shot 09_fixing 0
@@ -172,13 +173,18 @@ tap "Fix a video"; sleep 3
 tap "VID_20261130_120000" 3; sleep 6; shot 12_cut_look 1
 tap "Fix it" 3; sleep 15; shot 13_cut_fixed 1
 back
-mark bin
-tap "Phone trash"; shot 14_bin 4
+mark xray
+tap "X-ray" 3; shot 13b_xray_pick 2
 back
+mark bin
+tap "=Trash"; shot 14_bin 4
+tap "=Tools" 3
 tap "Memory card"; shot 15_card 3
 back
-tap "Saved"; shot 16_saved 4
-back
+mark saved
+tap "=Saved"; shot 16_saved 4
+tap "VID_" 3 && { sleep 3; shot 16b_viewer 1; tap "=X-ray" 3 && { sleep 4; shot 16c_xray 1; back; }; back; }
+tap "=Recover" 3
 tap "Settings"; shot 17_settings 3
 tap "Send a sample alert"; sleep 3
 adb shell cmd statusbar expand-notifications 2>/dev/null; sleep 3; shot 18_alert 1
