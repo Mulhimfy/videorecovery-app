@@ -1,0 +1,208 @@
+name: Build
+
+# Builds Mulhimfy/videorecovery (private; read-only deploy key, credentials not kept).
+# Every output (analyzer and test reports, repair test videos, the APKs, the Play bundle, store renders,
+# emulator screenshots and logcat) is sealed with VR_ARTIFACT_KEY before upload.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit of Mulhimfy/videorecovery
+        default: main
+      smoke:
+        description: Drive the APK on an emulator with seeded deleted and broken videos
+        type: boolean
+        default: true
+      previews:
+        description: "Store renders: languages (comma list, empty = none)"
+        default: en
+      gpu:
+        description: Emulator GPU mode (swiftshader_indirect, guest, swangle_indirect)
+        default: swiftshader_indirect
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+      - uses: actions/checkout@v4
+        with:
+          repository: Mulhimfy/videorecovery
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.VR_DEPLOY_KEY }}
+          persist-credentials: false
+          path: app
+      - name: Source
+        working-directory: app
+        run: git log -1 --format='%h %cd' --date=iso
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.47.8
+          channel: stable
+          cache: true
+      - name: Analyze and test
+        working-directory: app
+        run: |
+          mkdir -p ../out
+          flutter pub get > ../out/pub.txt 2>&1 || { echo "pub get: FAILED"; tail -20 ../out/pub.txt; }
+          if flutter analyze --no-pub > ../out/analyze.txt 2>&1; then echo "analyze: clean"; else echo "analyze: issues"; grep -cE "^\s*(error|warning|info) " ../out/analyze.txt || true; grep -E "^\s*error " ../out/analyze.txt | head -40; fi
+          if flutter test --no-pub test > ../out/test.txt 2>&1; then echo "tests: passed"; else echo "tests: FAILED"; fi
+          tail -1 ../out/test.txt | grep -oE '\+[0-9]+( -[0-9]+)?' || true
+      - name: Signing
+        working-directory: app/android
+        env:
+          KS: ${{ secrets.VR_KEYSTORE_B64 }}
+          PW: ${{ secrets.VR_KEYSTORE_PASSWORD }}
+        run: |
+          printf '%s' "$KS" | base64 -d > upload.p12
+          printf 'storeFile=upload.p12\nstorePassword=%s\nkeyPassword=%s\nkeyAlias=videorecovery\nstoreType=pkcs12\n' "$PW" "$PW" > key.properties
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - name: Release builds
+        working-directory: app
+        run: |
+          if flutter build apk --release --split-per-abi --no-pub > ../out/build.txt 2>&1; then
+            cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ../out/VideoRecovery.apk
+            cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk ../out/VideoRecovery-armv7.apk
+            cp build/app/outputs/flutter-apk/app-x86_64-release.apk ../out/smoke.apk
+            ls -la ../out/*.apk | awk '{print "apk bytes:", $5, $9}'
+          else
+            echo "build: FAILED"; touch ../out/BUILD_FAILED
+            grep -E "^e: |error:|Error:|FAILURE|What went wrong" -A3 ../out/build.txt | head -60 | tee ../out/build_errors.txt || true
+          fi
+          if flutter build appbundle --release --no-pub >> ../out/build.txt 2>&1; then
+            cp build/app/outputs/bundle/release/app-release.aab ../out/VideoRecovery.aab
+            ls -la ../out/VideoRecovery.aab | awk '{print "aab bytes:", $5}'
+          else
+            echo "bundle: FAILED"
+          fi
+          rm -f android/upload.p12 android/key.properties
+      - name: Repair and card tests
+        working-directory: app
+        run: |
+          sudo apt-get -qq update > /dev/null && sudo apt-get -qq install -y exfatprogs dosfstools ffmpeg > /dev/null
+          FIX=$(mktemp -d); REP=$(mktemp -d)
+          if bash tool/repair_fixtures.sh "$FIX" > ../out/repair_fixtures.txt 2>&1; then
+            ls -la "$FIX" >> ../out/repair_fixtures.txt
+            cd android
+            if REPAIR_FIXTURES="$FIX" REPAIR_OUT="$REP" ./gradlew --no-daemon -q :app:testDebugUnitTest --tests 'com.videorecovery.app.repair.*' > ../../out/repair_tests.txt 2>&1; then
+              echo "repair tests: passed"
+            else
+              echo "repair tests: FAILED"; grep -E "FAILED|Exception|expected|AssertionError" ../../out/repair_tests.txt | head -30
+            fi
+            cd ..
+            mkdir -p ../out/unit_reports && cp build/app/test-results/testDebugUnitTest/*.xml ../out/unit_reports/ 2>/dev/null || true
+            # Every rebuilt video must decode end to end with ffmpeg, and keep its length.
+            : > ../out/repair_decode.txt
+            for f in "$REP"/*.mp4; do
+              [ -e "$f" ] || continue
+              if ffmpeg -v error -i "$f" -f null - > "$f.err" 2>&1 && [ ! -s "$f.err" ]; then r=ok; else r="ERRORS $(wc -l < "$f.err")"; fi
+              d=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$f")
+              s=$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 "$f" | tr '\n' ' ')
+              echo "$(basename "$f") decode=$r duration=$d streams=$s" | tee -a ../out/repair_decode.txt
+            done
+            mkdir -p ../out/repair_videos && cp "$REP"/*.mp4 ../out/repair_videos/ 2>/dev/null || true
+          else
+            echo "repair fixtures: FAILED"; tail -20 ../out/repair_fixtures.txt
+          fi
+          IMG=$(mktemp -d)
+          if bash tool/card_images.sh "$IMG" test_preview/fixtures/frames > ../out/card_images.txt 2>&1; then
+            cd android
+            if CARD_IMAGES="$IMG" ./gradlew --no-daemon -q :app:testDebugUnitTest --tests 'com.videorecovery.app.card.*' > ../../out/card_tests.txt 2>&1; then
+              echo "card tests: passed"
+            else
+              echo "card tests: FAILED"
+            fi
+            cd ..
+          else
+            echo "card images: FAILED"; tail -20 ../out/card_images.txt
+          fi
+          mkdir -p ../out/unit_reports
+          cp build/app/test-results/testDebugUnitTest/*.xml ../out/unit_reports/ 2>/dev/null || true
+          grep -h -oE 'testsuite name="[^"]+" tests="[0-9]+" skipped="[0-9]+" failures="[0-9]+" errors="[0-9]+"' ../out/unit_reports/*.xml || true
+          sudo rm -rf "$IMG" "$FIX" "$REP"
+      - name: Store renders
+        if: inputs.previews != ''
+        working-directory: app
+        run: |
+          mkdir -p test_preview/fonts
+          G=https://raw.githubusercontent.com/google/fonts/main/ofl
+          curl -sSfL -o test_preview/fonts/NotoSansArabic.ttf "$G/notosansarabic/NotoSansArabic%5Bwdth,wght%5D.ttf" || true
+          curl -sSfL -o test_preview/fonts/NotoSansJP.ttf "$G/notosansjp/NotoSansJP%5Bwght%5D.ttf" || true
+          curl -sSfL -o test_preview/fonts/NotoSansKR.ttf "$G/notosanskr/NotoSansKR%5Bwght%5D.ttf" || true
+          ls -la test_preview/fonts
+          if PREVIEW_LANG="${{ inputs.previews }}" PREVIEW_OUT=../out/previews flutter test --no-pub test_preview/preview_test.dart > ../out/previews.txt 2>&1; then
+            echo "previews: done"; ls ../out/previews/* | head -5
+          else
+            echo "previews: FAILED"; grep -E "Exception|Error|══" -A4 ../out/previews.txt | head -40
+          fi
+      - name: Permissions in the APK
+        if: hashFiles('out/VideoRecovery.apk') != ''
+        run: |
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          "$AAPT" dump permissions out/VideoRecovery.apk | tee out/permissions.txt
+          "$AAPT" dump badging out/VideoRecovery.apk | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|locales):" | tee out/badging.txt
+      - name: Enable KVM
+        if: inputs.smoke
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/share/swift /usr/local/.ghcup || true
+          df -h / | tail -1
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emulator smoke test (Android 14)
+        if: inputs.smoke && hashFiles('out/smoke.apk') != ''
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu ${{ inputs.gpu }} -noaudio -no-boot-anim -no-snapshot
+          script: bash ci/.github/smoke/run.sh out/smoke.apk out/smoke34 app/test_preview/fixtures/frames
+      - name: Emulator smoke test (Android 11)
+        if: inputs.smoke && hashFiles('out/smoke.apk') != ''
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu ${{ inputs.gpu }} -noaudio -no-boot-anim -no-snapshot
+          script: bash ci/.github/smoke/run.sh out/smoke.apk out/smoke30 app/test_preview/fixtures/frames
+      - name: Seal
+        if: always()
+        env:
+          K: ${{ secrets.VR_ARTIFACT_KEY }}
+        run: |
+          rm -f app/android/upload.p12 app/android/key.properties out/smoke.apk
+          tar czf bundle.tgz -C out .
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:K -in bundle.tgz -out sealed.bin
+          rm -f bundle.tgz
+          ls -la sealed.bin | awk '{print "sealed bytes:", $5}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sealed
+          path: sealed.bin
+          retention-days: 5
+          if-no-files-found: error
