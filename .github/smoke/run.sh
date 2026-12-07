@@ -140,15 +140,18 @@ back() { adb shell input keyevent KEYCODE_BACK; sleep 2; }
 adb shell am start -W -n $PKG/.MainActivity --ez lagwatch true | tail -1 | tee -a "$LOG"
 shot 01_onboarding 8
 tap "Allow access"; shot 02_alerts 3
-tap "Not now"; shot 03_home 3
+tap "Not now" 2 || say "alerts step not shown (notifications already allowed)"; shot 03_home 3
 mark scan
 tap "Scan"; shot 04_scanning 2
 sleep 20
 shot 05_results 2
 grep -h "VideoRecovery.*scan:" "$OUT/logcat_live.txt" | tail -1 | tee -a "$LOG"
 tap "Recover all" 3 || tap "Recover" 3
+sleep 4; shot 06_untrash_ask 0
+# Android asks once to take the phone-trash videos out of its trash.
+tap "Allow" 3 || say "no system restore question"
 sleep 8; shot 06_recovered 1
-adb shell ls -la "/sdcard/Movies/Video\ Recovery" > "$OUT/recovered_files.txt" 2>&1
+{ adb shell ls -la "/sdcard/Movies/Video\ Recovery"; adb shell ls -la /sdcard/DCIM/Camera; } > "$OUT/recovered_files.txt" 2>&1
 cat "$OUT/recovered_files.txt" | tee -a "$LOG"
 tap "Done" 3; sleep 2
 back
