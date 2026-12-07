@@ -97,7 +97,7 @@ dump() {
   timeout 25 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
   timeout 10 adb exec-out cat /sdcard/ui.xml > "$OUT/ui.xml" 2>/dev/null
 }
-# tap the centre of the first node whose text or content-desc contains $1 (case-insensitive)
+# tap the centre of the first node whose text or content-desc contains $1 (case-insensitive; "=x" = exactly x)
 tap() {
   local want=$1 tries=${2:-4}
   alive || { say "device gone before '$want'"; return 1; }
@@ -107,6 +107,8 @@ tap() {
     b=$(python3 - "$want" "$OUT/ui.xml" <<'PY'
 import re, sys
 want, path = sys.argv[1].lower(), sys.argv[2]
+exact = want.startswith('=')  # "=Allow": the whole label, not a part of a longer text
+want = want.lstrip('=')
 try:
     xml = open(path, encoding='utf-8', errors='ignore').read()
 except OSError:
@@ -114,7 +116,7 @@ except OSError:
 for node in re.findall(r'<node [^>]*>', xml):
     t = re.search(r' text="([^"]*)"', node); d = re.search(r' content-desc="([^"]*)"', node)
     label = ((t.group(1) if t else '') + ' ' + (d.group(1) if d else '')).replace('&#10;', ' ').lower()
-    if want in label:
+    if (label.strip() == want) if exact else (want in label):
         m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
         if m:
             x1, y1, x2, y2 = map(int, m.groups())
@@ -149,7 +151,7 @@ grep -h "VideoRecovery.*scan:" "$OUT/logcat_live.txt" | tail -1 | tee -a "$LOG"
 tap "Recover all" 3 || tap "Recover" 3
 sleep 4; shot 06_untrash_ask 0
 # Android asks once to take the phone-trash videos out of its trash.
-tap "Allow" 3 || say "no system restore question"
+tap "=Allow" 3 || say "no system restore question"
 sleep 8; shot 06_recovered 1
 { adb shell ls -la "/sdcard/Movies/Video\ Recovery"; adb shell ls -la /sdcard/DCIM/Camera; } > "$OUT/recovered_files.txt" 2>&1
 cat "$OUT/recovered_files.txt" | tee -a "$LOG"
